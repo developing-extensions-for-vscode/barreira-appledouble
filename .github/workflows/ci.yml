@@ -28,6 +28,8 @@ jobs:
           node-version: 22
       - name: Conferir a extensão
         run: node scripts/verificar.mjs
+      - name: Testar
+        run: npm run testar
       - name: Empacotar
         id: pacote
         run: |

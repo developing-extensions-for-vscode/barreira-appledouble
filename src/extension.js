@@ -1,98 +1,130 @@
 // Barreira ._: impede que arquivos AppleDouble (._nome) fiquem na pasta do projeto.
 // O macOS grava esses arquivos sozinho em discos que não guardam atributos estendidos (exFAT, FAT32,
-// SMB). Não dá para proibir o sistema de criá-los, então a extensão age em quatro frentes:
+// SMB). Não dá para proibir o sistema de criá-los, então a extensão age em cinco frentes:
 // 1) vigia a pasta e apaga cada ._ no instante em que aparece (inclusive ao salvar e ao criar arquivo);
-// 2) recusa nomes que começam com ._ ao criar ou renomear pelo Explorer;
-// 3) esconde ._ do Explorer, da busca e do vigia de arquivos;
-// 4) define COPYFILE_DISABLE=1 nos terminais do VS Code no macOS.
+// 2) varre a pasta inteira ao abrir e de tempos em tempos, porque outros programas também gravam nela;
+// 3) recusa nomes que começam com ._ ao criar ou renomear pelo Explorer;
+// 4) esconde ._ do Explorer e da busca;
+// 5) define COPYFILE_DISABLE=1 nos terminais do VS Code no macOS.
+// O que é ou não apagado se decide em limpeza.js, que tem testes próprios.
 const vscode = require("vscode");
 const fs = require("fs");
 const path = require("path");
+const { limpar, apagar: apagarArquivo, classificar, paraRegex, tamanho } = require("./limpeza");
 
-const MAGICA = Buffer.from([0x00, 0x05, 0x16, 0x07]);
 const GLOB = "**/._*";
-let log, barra, vigias = [], apagados = 0;
+let log, barra, vigias = [], relogio, varrendo = false, encerrada = false, apagados = 0, bytes = 0;
 
 const cfg = () => vscode.workspace.getConfiguration("barreiraAppleDouble");
 const ehPontoSublinhado = (p) => path.basename(p).startsWith("._");
 const hora = () => new Date().toLocaleTimeString("pt-BR");
+const anotar = (t) => log.appendLine(`[${hora()}] ${t}`);
+const plural = (n) => (n === 1 ? "1 arquivo ._" : `${n.toLocaleString("pt-BR")} arquivos ._`);
+const regras = () => ({ conferir: cfg().get("apagarSomenteAppleDouble"), manterRecursos: cfg().get("manterComRecursos"), dsStore: cfg().get("apagarDSStore"), ignorar: cfg().get("ignorar") ?? [] });
 
 function pastaValida(fsPath) {
   if (!cfg().get("somenteDiscosExternos")) return true;
   return process.platform === "darwin" ? fsPath.startsWith("/Volumes/") : true;
 }
 
-function ehAppleDouble(fsPath) {
-  if (!cfg().get("apagarSomenteAppleDouble")) return true;
-  try {
-    const fd = fs.openSync(fsPath, "r");
-    const b = Buffer.alloc(4);
-    const n = fs.readSync(fd, b, 0, 4, 0);
-    fs.closeSync(fd);
-    return n === 4 && b.equals(MAGICA);
-  } catch { return false; }
-}
-
-function apagar(uri, motivo) {
-  const p = uri.fsPath;
-  if (!ehPontoSublinhado(p) || !pastaValida(p)) return false;
-  try {
-    const st = fs.lstatSync(p);
-    if (!st.isFile()) return false;
-    if (!ehAppleDouble(p)) { log.appendLine(`[${hora()}] mantido (não é AppleDouble): ${p}`); return false; }
-    fs.unlinkSync(p);
-    apagados++;
-    atualizarBarra();
-    log.appendLine(`[${hora()}] apagado (${motivo}): ${p}`);
-    return true;
-  } catch (e) {
-    if (e.code !== "ENOENT") log.appendLine(`[${hora()}] erro ao apagar ${p}: ${e.message}`);
-    return false;
-  }
+async function apagar(uri, motivo) {
+  const p = uri.fsPath, ds = path.basename(p) === ".DS_Store";
+  if (!(ehPontoSublinhado(p) || (ds && cfg().get("apagarDSStore"))) || !pastaValida(p)) return false;
+  const { fim, bytes: n, erro } = await apagarArquivo(p, regras());
+  if (fim === "apagado") { apagados++; bytes += n; atualizarBarra(); anotar(`apagado (${motivo}): ${p}`); return true; }
+  if (fim === "outro") anotar(`mantido (não é AppleDouble): ${p}`);
+  if (fim === "recurso") anotar(`mantido (guarda um ícone ou recurso de verdade): ${p}`);
+  if (fim === "erro") anotar(`não deu para apagar ${p}: ${erro ?? "sem acesso"}`);
+  return false;
 }
 
 function atualizarBarra() {
   if (!barra) return;
   const ativo = cfg().get("ativo");
-  barra.text = ativo ? `$(shield) ._ ${apagados}` : "$(circle-slash) ._";
-  barra.tooltip = ativo ? `Barreira ._ ligada: ${apagados} arquivo(s) AppleDouble apagado(s) nesta sessão. Clique para ver o registro.` : "Barreira ._ desligada.";
+  barra.text = varrendo ? `$(sync~spin) ._ ${apagados}` : ativo ? `$(shield) ._ ${apagados}` : "$(circle-slash) ._";
+  barra.tooltip = ativo ? `Barreira ._ ligada: ${plural(apagados)} apagados nesta sessão (${tamanho(bytes)}). Clique para ver as opções.` : "Barreira ._ desligada. Clique para ver as opções.";
 }
 
-function ligarVigias(ctx) {
+function ligarVigias() {
   vigias.forEach((v) => v.dispose());
   vigias = [];
+  clearInterval(relogio);
   if (!cfg().get("ativo")) return;
   for (const pasta of vscode.workspace.workspaceFolders ?? []) {
-    if (!pastaValida(pasta.uri.fsPath)) continue;
-    const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(pasta, GLOB), false, true, true);
+    if (pasta.uri.scheme !== "file" || !pastaValida(pasta.uri.fsPath)) continue;
+    const w = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(pasta, cfg().get("apagarDSStore") ? "**/{._*,.DS_Store}" : GLOB), false, false, true);
     // espera um instante: o macOS grava o ._ logo depois do arquivo principal
-    w.onDidCreate((uri) => setTimeout(() => apagar(uri, "criado"), 150));
+    const agir = (uri) => setTimeout(() => apagar(uri, "criado"), 150);
+    w.onDidCreate(agir);
+    w.onDidChange(agir);
     vigias.push(w);
-    ctx.subscriptions.push(w);
   }
+  const minutos = cfg().get("varrerACadaMinutos");
+  if (minutos > 0) relogio = setInterval(() => varrer("varredura periódica"), Math.max(1, minutos) * 60000);
 }
 
-async function varrer(manual) {
-  let total = 0;
-  const ignorar = cfg().get("ignorar") ?? [];
-  const excluir = ignorar.length ? `{${ignorar.join(",")}}` : undefined;
-  for (const pasta of vscode.workspace.workspaceFolders ?? []) {
-    if (!pastaValida(pasta.uri.fsPath)) continue;
-    const achados = await vscode.workspace.findFiles(new vscode.RelativePattern(pasta, GLOB), excluir, 100000);
-    for (const uri of achados) if (apagar(uri, manual ? "limpeza manual" : "varredura ao abrir")) total++;
-  }
-  return total;
+/** Varre as pastas abertas. Uma de cada vez: duas ao mesmo tempo só disputariam o disco. */
+async function varrer(motivo, progresso, sinal) {
+  const t = { apagados: 0, bytes: 0, mantidos: [], erros: [] };
+  if (varrendo) return null;
+  varrendo = true; atualizarBarra();
+  try {
+    for (const pasta of vscode.workspace.workspaceFolders ?? []) {
+      if (pasta.uri.scheme !== "file" || !pastaValida(pasta.uri.fsPath)) continue;
+      somar(t, await umaPasta(pasta.uri.fsPath, motivo, { progresso, sinal }));
+    }
+  } finally { varrendo = false; atualizarBarra(); }
+  return t;
+}
+
+async function umaPasta(raiz, motivo, { progresso, sinal, contar = false } = {}) {
+  let visto = 0;
+  const r = await limpar(raiz, {
+    ...regras(), contar, paralelo: progresso ? 8 : 2, cancelado: () => encerrada || sinal?.isCancellationRequested === true,
+    aoAchar: (p) => { if (!contar) { apagados++; if (apagados <= 2000) anotar(`apagado (${motivo}): ${p}`); } },
+    aoAndar: (a) => { if (progresso && Date.now() - visto > 200) { visto = Date.now(); progresso.report({ message: `${a.pastas.toLocaleString("pt-BR")} pastas, ${plural(a.apagados)}` }); } },
+  });
+  if (!contar) bytes += r.bytes;
+  for (const p of r.mantidos) anotar(`mantido (tem conteúdo que não é lixo): ${p}`);
+  for (const e of r.erros.slice(0, 50)) anotar(`sem acesso: ${e}`);
+  if (r.apagados || progresso) anotar(`${motivo}: ${r.pastas} pastas, ${plural(r.apagados)} ${contar ? "encontrados" : "apagados"} (${tamanho(r.bytes)}) em ${raiz}`);
+  return r;
+}
+const somar = (t, r) => { t.apagados += r.apagados; t.bytes += r.bytes; t.mantidos.push(...r.mantidos); t.erros.push(...r.erros); };
+
+const comProgresso = (titulo, f) => vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: titulo, cancellable: true }, f);
+async function contarResultado(r, contar) {
+  if (!r) return vscode.window.showInformationMessage("Barreira ._: já há uma varredura em andamento.");
+  let t = r.apagados ? `Barreira ._: ${plural(r.apagados)} ${contar ? "encontrados" : "apagados"} (${tamanho(r.bytes)}).` : "Barreira ._: nenhum arquivo ._ para apagar.";
+  if (r.mantidos.length) t += ` ${r.mantidos.length} mantidos por terem conteúdo.`;
+  if (r.erros.length) t += ` ${r.erros.length} sem acesso.`;
+  if (await vscode.window.showInformationMessage(t, "Ver o registro")) log.show();
+}
+
+async function limparOutra() {
+  const discos = process.platform === "darwin" ? await fs.promises.readdir("/Volumes").catch(() => []) : [];
+  const itens = [];
+  for (const d of discos) { const p = `/Volumes/${d}`; const st = await fs.promises.lstat(p).catch(() => null); if (st?.isDirectory() && !d.startsWith(".")) itens.push({ label: `$(server-environment) ${d}`, description: p, p }); }
+  itens.push({ label: "$(folder) Escolher uma pasta...", p: "" });
+  const e = await vscode.window.showQuickPick(itens, { placeHolder: "Qual disco ou pasta limpar?" });
+  if (!e) return;
+  const alvo = e.p || (await vscode.window.showOpenDialog({ canSelectFolders: true, canSelectFiles: false, openLabel: "Limpar esta pasta" }))?.[0]?.fsPath;
+  if (!alvo) return;
+  const achado = await comProgresso(`Procurando ._ em ${alvo}`, (progresso, sinal) => umaPasta(alvo, "contagem", { progresso, sinal, contar: true }));
+  if (!achado.apagados) return contarResultado(achado, true);
+  if ((await vscode.window.showWarningMessage(`Apagar ${plural(achado.apagados)} (${tamanho(achado.bytes)}) de ${alvo}?`, { modal: true, detail: "São restos do macOS, conferidos pela assinatura. Os que guardam ícone ou recurso de verdade ficam." }, "Apagar")) !== "Apagar") return;
+  await contarResultado(await comProgresso(`Limpando ${alvo}`, (progresso, sinal) => umaPasta(alvo, "limpeza de disco", { progresso, sinal })));
+  atualizarBarra();
 }
 
 async function esconder() {
-  if (!cfg().get("esconderNoExplorer") || !vscode.workspace.workspaceFolders?.length) return;
-  for (const chave of ["files.exclude", "search.exclude", "files.watcherExclude"]) {
-    const c = vscode.workspace.getConfiguration();
-    const atual = c.inspect(chave)?.workspaceValue ?? {};
-    // files.watcherExclude não pode esconder ._ do nosso próprio vigia: só exclude e search
-    if (chave === "files.watcherExclude") continue;
-    if (atual[GLOB] === true) continue;
-    await c.update(chave, { ...atual, [GLOB]: true }, vscode.ConfigurationTarget.Workspace);
+  if (!cfg().get("ativo") || !cfg().get("esconderNoExplorer") || !vscode.workspace.workspaceFolders?.length) return;
+  // files.watcherExclude fica de fora: esconderia os ._ do nosso próprio vigia
+  for (const chave of ["files.exclude", "search.exclude"]) {
+    const c = vscode.workspace.getConfiguration(), v = c.inspect(chave);
+    const atual = v?.workspaceValue ?? {};
+    if (GLOB in atual || v?.globalValue?.[GLOB] === true) continue; // já está, ou a pessoa decidiu mostrar
+    try { await c.update(chave, { ...atual, [GLOB]: true }, vscode.ConfigurationTarget.Workspace); } catch (e) { anotar(`não deu para mudar ${chave}: ${e.message}`); }
   }
 }
 
@@ -107,7 +139,7 @@ function terminal(ctx) {
 function activate(ctx) {
   log = vscode.window.createOutputChannel("Barreira ._");
   barra = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 10);
-  barra.command = "barreiraAppleDouble.mostrarRegistro";
+  barra.command = "barreiraAppleDouble.opcoes";
   barra.show();
   ctx.subscriptions.push(log, barra);
   atualizarBarra();
@@ -127,14 +159,27 @@ function activate(ctx) {
       const irmao = vscode.Uri.file(path.join(path.dirname(doc.uri.fsPath), "._" + path.basename(doc.uri.fsPath)));
       setTimeout(() => apagar(irmao, "ao salvar"), 300);
     }),
-    vscode.workspace.onDidChangeWorkspaceFolders(() => { ligarVigias(ctx); esconder(); }),
+    vscode.workspace.onDidChangeWorkspaceFolders(() => { ligarVigias(); esconder(); }),
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (!e.affectsConfiguration("barreiraAppleDouble")) return;
-      ligarVigias(ctx); terminal(ctx); atualizarBarra(); esconder();
+      ligarVigias(); terminal(ctx); atualizarBarra(); esconder();
     }),
     vscode.commands.registerCommand("barreiraAppleDouble.limparAgora", async () => {
-      const n = await varrer(true);
-      vscode.window.showInformationMessage(n ? `Barreira ._: ${n} arquivo(s) ._ apagado(s).` : "Barreira ._: nenhum arquivo ._ na pasta.");
+      if (!vscode.workspace.workspaceFolders?.length) return limparOutra();
+      await contarResultado(await comProgresso("Limpando arquivos ._", (p, s) => varrer("limpeza manual", p, s)));
+    }),
+    vscode.commands.registerCommand("barreiraAppleDouble.contar", async () => {
+      const t = { apagados: 0, bytes: 0, mantidos: [], erros: [] };
+      await comProgresso("Contando arquivos ._", async (progresso, sinal) => { for (const f of vscode.workspace.workspaceFolders ?? []) if (f.uri.scheme === "file") somar(t, await umaPasta(f.uri.fsPath, "contagem", { progresso, sinal, contar: true })); });
+      await contarResultado(t, true);
+    }),
+    vscode.commands.registerCommand("barreiraAppleDouble.limparDisco", limparOutra),
+    vscode.commands.registerCommand("barreiraAppleDouble.opcoes", async () => {
+      const e = await vscode.window.showQuickPick([
+        { label: "$(trash) Limpar a pasta agora", c: "limparAgora" }, { label: "$(search) Só contar, sem apagar", c: "contar" }, { label: "$(server-environment) Limpar outro disco ou pasta", c: "limparDisco" },
+        { label: "$(output) Mostrar o registro", c: "mostrarRegistro" }, { label: cfg().get("ativo") ? "$(circle-slash) Desligar a barreira" : "$(shield) Ligar a barreira", c: "alternar" },
+      ], { placeHolder: `${plural(apagados)} apagados nesta sessão (${tamanho(bytes)})` });
+      if (e) await vscode.commands.executeCommand(`barreiraAppleDouble.${e.c}`);
     }),
     vscode.commands.registerCommand("barreiraAppleDouble.mostrarRegistro", () => log.show()),
     vscode.commands.registerCommand("barreiraAppleDouble.alternar", async () => {
@@ -142,18 +187,19 @@ function activate(ctx) {
     }),
   );
 
-  ligarVigias(ctx);
+  ligarVigias();
   terminal(ctx);
   esconder();
-  if (cfg().get("ativo") && cfg().get("limparAoAbrir")) varrer(false).then((n) => n && log.appendLine(`[${hora()}] varredura inicial: ${n} apagado(s)`));
+  if (cfg().get("ativo") && cfg().get("limparAoAbrir")) varrer("varredura ao abrir");
 }
 
 async function recusar(uri, acao) {
   const p = uri.fsPath;
+  if (cfg().get("ignorar")?.some((g) => paraRegex(g).test(vscode.workspace.asRelativePath(uri, false)))) return;
   let vazio = false;
   try { const st = fs.statSync(p); vazio = st.isFile() && st.size === 0; } catch { return; }
   // arquivo criado à mão pelo Explorer: vem vazio, pode apagar sem perder nada
-  if (vazio || ehAppleDouble(p)) {
+  if (vazio || (await classificar(p)) === "lixo") {
     try { fs.unlinkSync(p); apagados++; atualizarBarra(); } catch {}
     log.appendLine(`[${hora()}] recusado ao ${acao}: ${p}`);
     vscode.window.showWarningMessage(`Barreira ._: nomes que começam com "._" não são permitidos nesta pasta (${path.basename(p)}).`);
@@ -162,6 +208,6 @@ async function recusar(uri, acao) {
   }
 }
 
-function deactivate() { vigias.forEach((v) => v.dispose()); }
+function deactivate() { encerrada = true; clearInterval(relogio); vigias.forEach((v) => v.dispose()); }
 
 module.exports = { activate, deactivate };

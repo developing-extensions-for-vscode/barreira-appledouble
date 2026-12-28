@@ -7,7 +7,7 @@
 <p align="center">Impede que arquivos <code>._</code> (AppleDouble do macOS) fiquem na pasta do projeto.</p>
 
 <p align="center">
-  <a href="https://marketplace.visualstudio.com/items?itemName=EstevamSouza.barreira-appledouble"><img alt="Visual Studio Marketplace" src="https://img.shields.io/badge/Marketplace-1.0.2-0078D4"></a>
+  <a href="https://marketplace.visualstudio.com/items?itemName=EstevamSouza.barreira-appledouble"><img alt="Visual Studio Marketplace" src="https://img.shields.io/badge/Marketplace-1.1.0-0078D4"></a>
   <a href="https://github.com/estevam5s/barreira-appledouble/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/estevam5s/barreira-appledouble/actions/workflows/ci.yml/badge.svg"></a>
   <img alt="VS Code" src="https://img.shields.io/badge/VS%20Code-1.80.0%2B-2C2C32">
   <img alt="Licença MIT" src="https://img.shields.io/badge/licen%C3%A7a-MIT-2C2C32">
@@ -47,12 +47,12 @@ aparecem na busca e no `rsync`.
 
 | | |
 |---|---|
-| Comandos | 3 |
-| Configurações | 7 |
+| Comandos | 6 |
+| Configurações | 10 |
 | Bibliotecas de terceiros | nenhuma |
 | Roda código no editor | sim |
 | VS Code mínimo | 1.80.0 |
-| Versão | 1.0.2 |
+| Versão | 1.1.0 |
 
 ## Instalação
 
@@ -68,16 +68,20 @@ Também dá para baixar o `.vsix` nas [releases](https://github.com/estevam5s/ba
 
 - **Vigia a pasta** e apaga cada `._` no instante em que aparece, inclusive o que o macOS grava ao salvar.
 - **Recusa nomes com `._`** ao criar ou renomear pelo Explorer.
-- **Varre ao abrir** a pasta e apaga os `._` que já existiam (pula `node_modules` e `.git/objects`).
+- **Varre a pasta inteira** ao abrir e a cada 10 minutos, inclusive dentro do `.git`, onde os `._` causam o erro `non-monotonic index`.
+- **Limpa outro disco ou pasta** pelo comando: primeiro conta, depois pede a sua confirmação.
 - **Esconde** `**/._*` do Explorer e da busca da pasta.
 - **Terminal limpo** no macOS: `COPYFILE_DISABLE=1` nos terminais do VS Code, para `cp`, `tar` e `zip` não criarem `._`.
-- **Seguro**: só apaga arquivos que começam com a assinatura AppleDouble (`00 05 16 07`). Um arquivo seu com dados que por acaso comece com `._` é mantido e você recebe um aviso.
+- **Seguro**: só apaga arquivos que começam com a assinatura AppleDouble (`00 05 16 07`). Um arquivo seu com dados que por acaso comece com `._` é mantido e você recebe um aviso. Também ficam os que guardam um ícone ou recurso de verdade.
 
-Na barra de status aparece o escudo com quantos arquivos foram apagados na sessão; clique para ver o registro.
+Na barra de status aparece o escudo com quantos arquivos foram apagados na sessão; clique para ver as opções.
 
 ## Comandos
 
 - `Barreira ._: limpar a pasta agora`
+- `Barreira ._: contar sem apagar`
+- `Barreira ._: limpar outro disco ou pasta`
+- `Barreira ._: opções`
 - `Barreira ._: mostrar o registro`
 - `Barreira ._: ligar ou desligar`
 
@@ -91,13 +95,17 @@ Na barra de status aparece o escudo com quantos arquivos foram apagados na sess�
 | `barreiraAppleDouble.esconderNoExplorer` | `true` | `files.exclude` e `search.exclude` |
 | `barreiraAppleDouble.terminalSemAppleDouble` | `true` | `COPYFILE_DISABLE=1` no terminal |
 | `barreiraAppleDouble.limparAoAbrir` | `true` | Varredura inicial |
-| `barreiraAppleDouble.ignorar` | `node_modules`, `.git/objects` | Pastas fora da varredura inicial |
+| `barreiraAppleDouble.varrerACadaMinutos` | `10` | Varredura periódica (0 desliga) |
+| `barreiraAppleDouble.manterComRecursos` | `true` | Mantém os `._` com ícone ou recurso de verdade |
+| `barreiraAppleDouble.apagarDSStore` | `false` | Apaga também os `.DS_Store` |
+| `barreiraAppleDouble.ignorar` | vazio | Pastas fora da varredura |
 
 ## Limite
 
 O macOS cria o `._` no mesmo instante em que grava o arquivo; nenhuma extensão consegue impedir o sistema
 de escrevê-lo. A barreira apaga logo em seguida (cerca de 150 ms), então ele não chega a ficar na pasta.
-Fora do VS Code (Finder, outros programas) vale o `dot_clean -m <pasta>` do próprio macOS.
+O que o Finder e outros programas gravam é apagado pelo vigia ou na varredura seguinte, enquanto o VS Code
+estiver aberto na pasta. Com o editor fechado, o mesmo código roda sozinho: `node src/limpeza.js <pasta>`.
 
 ## Como funciona
 
@@ -117,7 +125,8 @@ barreira-appledouble/
 ├── .github/               integração e publicação (1 arquivo)
 ├── images/                imagens (2 arquivos)
 ├── scripts/               conferência antes de publicar (1 arquivo)
-├── src/                   código da extensão (1 arquivo)
+├── src/                   código da extensão (`extension.js` e o miolo em `limpeza.js`)
+├── testes/                testes do miolo
 ├── CHANGELOG.md           o que mudou em cada versão
 ├── LICENSE                licença MIT
 └── package.json           manifesto: nome, versão e o que a extensão oferece
@@ -150,10 +159,11 @@ O VS Code atualiza sozinho. Para forçar, abra a extensão no painel e clique em
 git clone https://github.com/estevam5s/barreira-appledouble.git
 cd barreira-appledouble
 node scripts/verificar.mjs   # confere arquivos, JSON, comandos e chaves esquecidas
+npm run testar                # testes do miolo
 npm run empacotar             # gera o .vsix
 ```
 
-Para testar no editor, abra a pasta no VS Code e aperte `F5`, ou instale o `.vsix` gerado com `code --install-extension barreira-appledouble-1.0.2.vsix`.
+Para testar no editor, abra a pasta no VS Code e aperte `F5`, ou instale o `.vsix` gerado com `code --install-extension barreira-appledouble-1.1.0.vsix`.
 
 ## Publicação e CI
 
@@ -166,7 +176,7 @@ npm version patch            # sobe a versão e cria a tag
 git push --follow-tags
 ```
 
-Se a versão do `package.json` ainda não saiu, crie só a tag: `git tag v1.0.2 && git push origin v1.0.2`.
+Se a versão do `package.json` ainda não saiu, crie só a tag: `git tag v1.1.0 && git push origin v1.1.0`.
 
 O fluxo envia o `.vsix` e o código para a [Encaixe](https://lojaextensoes.sysresearch.com.br), que publica no Visual Studio Marketplace, e cria a release aqui com o pacote anexado. O repositório não guarda senha: a loja confere a identidade que o próprio GitHub assina em cada execução e só aceita a extensão deste repositório. Antes de criar a tag, escreva a versão nova no [CHANGELOG.md](CHANGELOG.md).
 
@@ -178,7 +188,7 @@ O fluxo envia o `.vsix` e o código para a [Encaixe](https://lojaextensoes.sysre
 | Temas e ícones | [The Best Themes for Programmers](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.the-best-themes-for-programmers) · [NestJS Full Color Theme](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.nestjs-codes-vscode-theme) · [Slick Icon Theme](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.slick-icon-theme) · [PyTrack Themes](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.pytrack-themes) |
 | Python | [Python Project API](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.generate-python-project) · [Python Project Creator API Master](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.pp-ai-api) · [PyTrack para VS Code](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.pytrack) · [PyTrack Autocomplete](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.pytrack-autocomplete) |
 | Pacotes | [Nest Essentials](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.nest-essentials) · [Pack Essentials](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.pack-extension-essentials) · [Node.js Full Pack](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.nodejs-full-pack) |
-| Ferramentas | [Algorithm Complexity Analyzer Pro](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.algorithm-complexity-analyzer-pro) · [Emoji Commits](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.the-best-commited-for-vscode) · [TypeScript Docstrings](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.snippets-ts-docstrings) · [JavaScript Docstrings](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.snippets-js-docstrings) · [DataForge para VS Code](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.dataforge-language) |
+| Ferramentas | [Algorithm Complexity Analyzer Pro](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.algorithm-complexity-analyzer-pro) · [Emoji Commits](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.the-best-commited-for-vscode) · [TypeScript Docstrings](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.snippets-ts-docstrings) · [JavaScript Docstrings](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.snippets-js-docstrings) · [Aft para VS Code](https://marketplace.visualstudio.com/items?itemName=EstevamSouza.aft-language) |
 
 ## Problemas e sugestões
 

@@ -2,7 +2,7 @@
   "name": "barreira-appledouble",
   "displayName": "Barreira ._ (sem arquivos AppleDouble)",
   "description": "Impede que arquivos ._ (AppleDouble do macOS) fiquem na pasta do projeto, em disco interno ou externo (exFAT, FAT32, rede). Apaga na hora os que o sistema cria ao salvar, esconde do Explorer e da busca e evita que o terminal os gere.",
-  "version": "1.0.2",
+  "version": "1.1.0",
   "publisher": "EstevamSouza",
   "license": "MIT",
   "icon": "images/icon.png",
@@ -35,6 +35,18 @@
         "title": "Barreira ._: limpar a pasta agora"
       },
       {
+        "command": "barreiraAppleDouble.contar",
+        "title": "Barreira ._: contar sem apagar"
+      },
+      {
+        "command": "barreiraAppleDouble.limparDisco",
+        "title": "Barreira ._: limpar outro disco ou pasta"
+      },
+      {
+        "command": "barreiraAppleDouble.opcoes",
+        "title": "Barreira ._: opções"
+      },
+      {
         "command": "barreiraAppleDouble.mostrarRegistro",
         "title": "Barreira ._: mostrar o registro"
       },
@@ -64,7 +76,7 @@
         "barreiraAppleDouble.esconderNoExplorer": {
           "type": "boolean",
           "default": true,
-          "description": "Acrescenta **/._* em files.exclude, search.exclude e files.watcherExclude da pasta."
+          "description": "Acrescenta **/._* em files.exclude e search.exclude da pasta."
         },
         "barreiraAppleDouble.terminalSemAppleDouble": {
           "type": "boolean",
@@ -74,18 +86,32 @@
         "barreiraAppleDouble.limparAoAbrir": {
           "type": "boolean",
           "default": true,
-          "description": "Varre a pasta ao abrir o VS Code e apaga os ._ que já existem."
+          "description": "Varre a pasta inteira ao abrir o VS Code e apaga os ._ que já existem."
         },
         "barreiraAppleDouble.ignorar": {
           "type": "array",
           "items": {
             "type": "string"
           },
-          "default": [
-            "**/node_modules/**",
-            "**/.git/objects/**"
-          ],
-          "description": "Pastas que a varredura inicial não percorre (o vigia continua apagando nelas)."
+          "default": [],
+          "description": "Pastas que a varredura não percorre, por exemplo **/node_modules/**. Vazio: varre tudo, inclusive o .git, onde os ._ atrapalham o Git."
+        },
+        "barreiraAppleDouble.manterComRecursos": {
+          "type": "boolean",
+          "default": true,
+          "description": "Mantém os ._ que guardam um recurso de verdade do macOS, como o ícone personalizado de um arquivo ou uma fonte antiga."
+        },
+        "barreiraAppleDouble.varrerACadaMinutos": {
+          "type": "number",
+          "default": 10,
+          "minimum": 0,
+          "maximum": 1440,
+          "description": "Varre a pasta de novo a cada tantos minutos, para pegar os ._ que outros programas gravaram com o editor fora de foco. 0 desliga."
+        },
+        "barreiraAppleDouble.apagarDSStore": {
+          "type": "boolean",
+          "default": false,
+          "description": "Apaga também os .DS_Store, onde o Finder guarda a posição dos ícones."
         }
       }
     }
@@ -100,6 +126,7 @@
   "homepage": "https://github.com/estevam5s/barreira-appledouble#readme",
   "scripts": {
     "verificar": "node scripts/verificar.mjs",
+    "testar": "node --test testes/limpeza.test.js",
     "empacotar": "npx --yes @vscode/vsce@3 package"
   }
 }
